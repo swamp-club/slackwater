@@ -239,6 +239,9 @@ newer one, which that person hasn't seen.
 Use a separate Slackwater for this, with its own Slack app, `.env` and integration. Then the most
 that its links can do is answer approvals.
 
+Serve must run swamp `20261231.121002.0` or later. An older one doesn't tell the approval ledger
+that a linked app answered, so the ledger refuses.
+
 1. **The factory's side.** Follow two READMEs of the factory kit, which have the settings and the
    workflows to copy:
    [Slack, to ask for an approval](https://github.com/swamp-club/swamp-extensions/blob/main/factory/slots/output-http/README.md#slack-to-ask-for-an-approval)
@@ -263,6 +266,9 @@ that its links can do is answer approvals.
 5. **The same bot posts and answers.** Slack sends a click to the app that posted the message. So
    the factory must post with this app's bot token, `xoxb-…`. Keep it in the vault that the kit's
    settings read it from, and invite the bot to the channel.
+
+With a `factory` section in the commands file, the app's own command only links, unlinks and shows
+the status: `run` is off.
 
 People link with `/factory link`, once. Whoever controls this app can answer for everybody who
 linked it, so let the approval ask for more people than the app may count for: with `need: 2` and

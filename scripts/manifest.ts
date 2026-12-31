@@ -12,10 +12,13 @@ import { type CommandsFile, loadCommands } from "../src/commands.ts";
 
 export function buildManifest(file: CommandsFile) {
   const name = file.appName;
+  const factory = file.factory !== undefined;
   return {
     display_information: {
       name,
-      description: "Run swamp workflows as yourself, and approve their gates.",
+      description: factory
+        ? "Answer a software factory's approvals as yourself."
+        : "Run swamp workflows as yourself, and approve their gates.",
       background_color: "#2f4f3a",
     },
     features: {
@@ -28,8 +31,12 @@ export function buildManifest(file: CommandsFile) {
       slash_commands: [
         {
           command: file.appCommand,
-          description: "Link your swamp account, or run a workflow",
-          usage_hint: "link | status | run <workflow> [name=value …] | unlink",
+          description: factory
+            ? "Link your swamp account, to answer approvals"
+            : "Link your swamp account, or run a workflow",
+          usage_hint: factory
+            ? "link | status | unlink"
+            : "link | status | run <workflow> [name=value …] | unlink",
           should_escape: false,
         },
         ...file.commands.map((c) => ({

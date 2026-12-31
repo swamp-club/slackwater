@@ -121,6 +121,8 @@ export class Slackwater {
   readonly #runNext = new Map<string, number>();
   readonly #linkNext = new Map<string, number>();
   readonly #byCommand: Map<string, Command>;
+  /** what each answer's form shows since it was sent */
+  readonly #answers = new Map<string, msg.Block>();
   /** the app's own command, such as `/slackwater` */
   readonly #app: string;
   #ticking = false;
@@ -155,9 +157,12 @@ export class Slackwater {
       case "status":
         return this.#status(person, respond);
       case "run":
+        // Someone who linked for a factory agreed to answer its approvals, so
+        // this command must not be a way around that form.
+        if (this.#d.commands.factory) return respond(msg.help(this.#app, this.#d.commands));
         return this.#genericRun(cmd, person, rest, respond);
       default:
-        return respond(msg.help(this.#app, this.#d.commands.commands));
+        return respond(msg.help(this.#app, this.#d.commands));
     }
   }
 
@@ -444,11 +449,16 @@ export class Slackwater {
     if (answer !== "approved" && answer !== "rejected") {
       return ack({ response_action: "errors", errors: { answer: "Choose one" } });
     }
+    // A form that Slack sends again shows what it shows already. "Sending" would
+    // stay there for good if the answer had ended by then.
+    const shown = this.#answers.get(sub.viewId);
+    if (shown) return ack({ response_action: "update", view: shown });
+    this.#remember(sub.viewId, msg.answerSending());
     await ack({ response_action: "update", view: msg.answerSending() });
-    if (!this.#seen.first(`view:${sub.viewId}`)) return;
 
     const person = { teamId: sub.teamId, userId: sub.userId };
     const show = async (note: Message) => {
+      this.#remember(sub.viewId, msg.answerNote(note));
       try {
         await this.#d.slack.updateView(sub.viewId, msg.answerNote(note));
       } catch {
@@ -474,6 +484,11 @@ export class Slackwater {
     if (!started) return;
     this.#d.log("answer_started", { runId: started.runId, replayed: started.replayed });
     await show(await this.#answerEnded(person, question, answer, started.runId, factory.answer));
+  }
+
+  #remember(viewId: string, view: msg.Block) {
+    this.#answers.set(viewId, view);
+    if (this.#answers.size > 500) this.#answers.delete(this.#answers.keys().next().value!);
   }
 
   async #answerEnded(

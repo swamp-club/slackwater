@@ -4,7 +4,7 @@
  * consent URL is the one secret that is shown, and only in an ephemeral reply.
  */
 
-import type { Command, Field } from "./commands.ts";
+import type { Command, CommandsFile, Field } from "./commands.ts";
 import type { Answer, Question, Stop } from "./factory.ts";
 import type { PendingApproval, RunView } from "./serve/client.ts";
 import type { Secret } from "./serve/secret.ts";
@@ -127,12 +127,14 @@ export const otherWorkspace = (): Message => ({
   text: "Swamp only works for people in its own Slack workspace.",
 });
 
-export const help = (app: string, commands: Command[]): Message => ({
+export const help = (app: string, { commands, factory }: CommandsFile): Message => ({
   text: [
-    "*Swamp* runs swamp workflows as you.",
+    factory
+      ? "Answer your factory's approvals with the button on its messages."
+      : "*Swamp* runs swamp workflows as you.",
     `• \`${app} link\`: link your swamp account`,
     `• \`${app} status\`: show who you're linked as`,
-    `• \`${app} run <workflow> [name=value …]\`: run a workflow`,
+    ...(factory ? [] : [`• \`${app} run <workflow> [name=value …]\`: run a workflow`]),
     `• \`${app} unlink\`: stop Swamp acting for you`,
     ...commands.map((c) => `• \`${c.command}\`: ${esc(c.description)}`),
   ].join("\n"),
@@ -507,7 +509,7 @@ export const answerUnknown = (q: Question, runId: string): Message =>
   ]);
 
 export const noFactory = (): Message => ({
-  text: "This Swamp isn't set up to answer that. Tell whoever runs it.",
+  text: "This app isn't set up to answer that. Tell whoever runs it.",
 });
 
 /** Parse `name=value` words from `<app command> run`. Values that look like numbers stay strings. */

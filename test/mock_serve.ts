@@ -17,6 +17,7 @@ export interface Reply {
   delayMs?: number;
   /** answer with this raw text instead of JSON */
   raw?: string;
+  gzip?: boolean;
 }
 
 type Handler = (call: RecordedCall) => Reply | Promise<Reply>;
@@ -81,11 +82,16 @@ export class MockServe {
       });
       this.#pending.delete(controller);
     }
-    const headers = { "content-type": "application/json", ...reply.headers };
-    return new Response(reply.raw ?? JSON.stringify(reply.body ?? {}), {
-      status: reply.status,
-      headers,
-    });
+    const headers = {
+      "content-type": "application/json",
+      ...(reply.gzip ? { "content-encoding": "gzip" } : {}),
+      ...reply.headers,
+    };
+    const text = reply.raw ?? JSON.stringify(reply.body ?? {});
+    const sent = reply.gzip
+      ? new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))
+      : text;
+    return new Response(sent, { status: reply.status, headers });
   }
 }
 
@@ -93,6 +99,27 @@ export class MockServe {
 export function actionOk(type: string, data: unknown): Reply {
   return { status: 200, body: { requestId: "req-1", type, data } };
 }
+
+/**
+ * What the request route sends, as a real serve does: frames of its own type,
+ * one on each line, compressed, with the request's id.
+ */
+export function frames(call: RecordedCall, ...all: Record<string, unknown>[]): Reply {
+  return {
+    status: 200,
+    raw: all.map((frame) => JSON.stringify({ id: call.body.id, ...frame }) + "\n").join(""),
+    headers: { "content-type": "application/x-ndjson" },
+    gzip: true,
+  };
+}
+
+/** One record that a behavior saved. */
+export const dataFrame = (content: string, more: Record<string, unknown> = {}) => ({
+  type: "data.get",
+  payload: {
+    data: { contentType: "application/json", contentEncoding: "utf-8", content, ...more },
+  },
+});
 
 export function failure(status: number, code: string, extra: Record<string, unknown> = {}): Reply {
   return { status, body: { code, message: `mock ${code}`, ...extra } };

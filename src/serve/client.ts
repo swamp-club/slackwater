@@ -481,6 +481,9 @@ export class ServeClient {
    * `unauthorized` means that this person may not read it, where everywhere
    * else it means that the token is dead. So it becomes `forbidden` here, or
    * the caller would refresh a token that is fine. A dead token is still a 401.
+   *
+   * The reply is one JSON frame for each line. The one that answers carries the
+   * request's own id.
    */
   async readData(
     accessToken: Secret,
@@ -488,22 +491,32 @@ export class ServeClient {
     name: string,
     options?: CallOptions,
   ): Promise<unknown> {
-    const frame = await this.#call(REQUEST_PATH, accessToken, {
-      type: "data.get",
-      id: crypto.randomUUID(),
-      payload: { modelIdOrName: behavior, dataName: name },
-    }, options);
+    const id = crypto.randomUUID();
+    const frame = await this.#call(
+      REQUEST_PATH,
+      accessToken,
+      { type: "data.get", id, payload: { modelIdOrName: behavior, dataName: name } },
+      options,
+      (text) => {
+        const frames = text.split("\n").filter((line) => line.trim()).map((l) => JSON.parse(l));
+        return frames.find((frame) => field(frame, "id") === id) ?? frames.at(-1);
+      },
+    );
+    if (frame.id !== id) throw new ServeError("bad_reply", 200);
     if (frame.type === "error") {
       const code = field(frame.error, "code");
       if (typeof code !== "string") throw new ServeError("bad_reply", 200);
       throw new ServeError(code === "unauthorized" ? "forbidden" : code, 200);
     }
-    const content = field(field(frame.payload, "data"), "content");
+    const data = field(frame.payload, "data");
+    const content = field(data, "content");
     if (frame.type !== "data.get" || typeof content !== "string") {
       throw new ServeError("bad_reply", 200);
     }
     try {
-      return JSON.parse(content);
+      return JSON.parse(
+        field(data, "contentEncoding") === "base64" ? fromBase64(content) : content,
+      );
     } catch {
       throw new ServeError("bad_reply", 200);
     }
@@ -516,6 +529,7 @@ export class ServeClient {
     bearer: Secret,
     payload: unknown,
     options?: CallOptions,
+    parse: (text: string) => unknown = JSON.parse,
   ): Promise<Record<string, unknown>> {
     const timeout = AbortSignal.timeout(this.#timeoutMs);
     const signal = options?.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
@@ -540,7 +554,7 @@ export class ServeClient {
 
     let body: unknown;
     try {
-      body = await response.json();
+      body = parse(await response.text());
     } catch {
       if (timeout.aborted) throw new ServeError("timeout", 0);
       throw new ServeError("bad_reply", response.status);
@@ -562,6 +576,9 @@ export class ServeClient {
 // ---------------------------------------------------------------------------
 // Reading replies
 // ---------------------------------------------------------------------------
+
+const fromBase64 = (text: string) =>
+  new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)));
 
 function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null

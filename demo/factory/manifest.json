@@ -1,7 +1,7 @@
 {
   "display_information": {
     "name": "Swamp Factory",
-    "description": "Run swamp workflows as yourself, and approve their gates.",
+    "description": "Answer a software factory's approvals as yourself.",
     "background_color": "#2f4f3a"
   },
   "features": {
@@ -17,8 +17,8 @@
     "slash_commands": [
       {
         "command": "/factory",
-        "description": "Link your swamp account, or run a workflow",
-        "usage_hint": "link | status | run <workflow> [name=value …] | unlink",
+        "description": "Link your swamp account, to answer approvals",
+        "usage_hint": "link | status | unlink",
         "should_escape": false
       }
     ]

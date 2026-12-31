@@ -6,7 +6,9 @@ import {
   ALL_SECRETS,
   CONSENT_URL,
   CREDENTIAL,
+  dataFrame,
   failure,
+  frames,
   MockServe,
   REDEEM_SECRET,
   REFRESH_TOKEN,
@@ -348,47 +350,61 @@ Deno.test("errors never carry the request's secrets", async () => {
 
 Deno.test("readData asks the request route as the person, and parses what was saved", async () => {
   await withServe(async (serve, client) => {
-    serve.on("/api/v1/request", {
-      status: 200,
-      body: { type: "data.get", id: "1", payload: { data: { content: '{"kinds":{}}' } } },
-    });
-    assertEquals(
-      await client.readData(new Secret(ACCESS_TOKEN), "acme-1-approval", "requests-main"),
-      { kinds: {} },
-    );
+    const saved = { kinds: { plan: [{ subject: "plan:acmé-1@v1#1" }] } };
+    const content = JSON.stringify(saved);
+    const read = () =>
+      client.readData(new Secret(ACCESS_TOKEN), "acme-1-approval", "requests-main");
+    serve.on("/api/v1/request", (call) => frames(call, dataFrame(content)));
+    assertEquals(await read(), saved);
     const [call] = serve.calls;
     assertEquals(call.authorization, `Bearer ${ACCESS_TOKEN}`);
     assertEquals([call.body.type, call.body.payload], ["data.get", {
       modelIdOrName: "acme-1-approval",
       dataName: "requests-main",
     }]);
+    // Other frames can come with it, before or after.
+    const other = { type: "event", id: "another", event: {} };
+    serve.on("/api/v1/request", (call) => frames(call, other, dataFrame(content), other));
+    assertEquals(await read(), saved);
+    const bytes = new TextEncoder().encode(content);
+    const base64 = btoa(String.fromCharCode(...bytes));
+    serve.on(
+      "/api/v1/request",
+      (call) => frames(call, dataFrame(base64, { contentEncoding: "base64" })),
+    );
+    assertEquals(await read(), saved);
   });
 });
 
 Deno.test("readData tells a refused read from a dead token, though serve uses one code for both", async () => {
   await withServe(async (serve, client) => {
-    const read = () =>
-      assertRejects(
+    const read = async () =>
+      (await assertRejects(
         () => client.readData(new Secret(ACCESS_TOKEN), "acme-1-approval", "requests-main"),
         ServeError,
-      );
-    const error = (error: unknown) => ({ status: 200, body: { type: "error", id: "1", error } });
-    serve.on("/api/v1/request", error({ code: "unauthorized", message: "Access denied" }));
-    assertEquals((await read()).code, "forbidden");
+      )).code;
+    const refuse = (error: unknown) =>
+      serve.on("/api/v1/request", (call) => frames(call, { type: "error", error }));
+    refuse({ code: "unauthorized", message: "Access denied" });
+    assertEquals(await read(), "forbidden");
+    refuse({ code: "consent_required" });
+    assertEquals(await read(), "consent_required");
     serve.on("/api/v1/request", failure(401, "unauthorized"));
-    assertEquals((await read()).code, "unauthorized");
-    serve.on("/api/v1/request", error({ code: "consent_required" }));
-    assertEquals((await read()).code, "consent_required");
+    assertEquals(await read(), "unauthorized");
     for (
-      const body of [
+      const odd of [
         { type: "error" },
         { type: "data.get", payload: {} },
-        { type: "data.get", payload: { data: { content: "not json" } } },
-        { type: "other", payload: { data: { content: "{}" } } },
+        dataFrame("not json"),
+        dataFrame("%", { contentEncoding: "base64" }),
+        { ...dataFrame("{}"), type: "other" },
+        { ...dataFrame("{}"), id: "another" },
       ]
     ) {
-      serve.on("/api/v1/request", { status: 200, body });
-      assertEquals((await read()).code, "bad_reply");
+      serve.on("/api/v1/request", (call) => frames(call, odd));
+      assertEquals(await read(), "bad_reply", JSON.stringify(odd));
     }
+    serve.on("/api/v1/request", { status: 200, raw: "" });
+    assertEquals(await read(), "bad_reply");
   });
 });

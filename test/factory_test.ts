@@ -1,12 +1,14 @@
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
 import { parseCommands } from "../src/commands.ts";
 import { checkQuestion, parseQuestion } from "../src/factory.ts";
-import { ack, type FakeSlack, harness, linkFor, PAT } from "./harness.ts";
+import { ack, cmd, type FakeSlack, harness, linkFor, PAT } from "./harness.ts";
 import {
   ACCESS_TOKEN,
   ACCESS_TOKEN_2,
   actionOk,
+  dataFrame,
   failure,
+  frames,
   type MockServe,
   type RecordedCall,
 } from "./mock_serve.ts";
@@ -31,19 +33,15 @@ const asked = (subject: string) => ({ subject, itemId: "id-1", answers: [] });
 const requests = (...subjects: string[]) => ({ kinds: { plan: subjects.map(asked) } });
 const settings = { settings: { approvals: { plan: { owner: { from: ["ann"], need: 1 } } } } };
 
-const frame = (content: unknown) => ({
-  status: 200,
-  body: { type: "data.get", id: "1", payload: { data: { content: JSON.stringify(content) } } },
-});
-const refusedFrame = (code: string) => ({
-  status: 200,
-  body: { type: "error", id: "1", error: { code, message: `mock ${code}` } },
-});
+const frame = (call: RecordedCall, content: unknown) =>
+  frames(call, dataFrame(JSON.stringify(content)));
+const refusedFrame = (code: string) => (call: RecordedCall) =>
+  frames(call, { type: "error", error: { code, message: `mock ${code}` } });
 const nameOf = (call: RecordedCall) => (call.body.payload as { dataName: string }).dataName;
 
 /** Serve with these two records, a run that starts, and one that ended so. */
 function ledger(serve: MockServe, kept: unknown = requests(SUBJECT), run?: unknown) {
-  serve.on(READ, (call) => frame(nameOf(call) === "requests-main" ? kept : settings));
+  serve.on(READ, (call) => frame(call, nameOf(call) === "requests-main" ? kept : settings));
   serve.on(
     RUN,
     actionOk("workflow.run", { runId: "run-9", workflowName: "acme-answer", replayed: false }),
@@ -243,7 +241,7 @@ Deno.test("factory: a dead token is refreshed once, and the form still comes", a
   await harness(async ({ serve, slack, store, app }) => {
     serve.on(READ, (call) => {
       if (call.authorization !== `Bearer ${ACCESS_TOKEN_2}`) return failure(401, "unauthorized");
-      return frame(nameOf(call) === "requests-main" ? requests(SUBJECT) : settings);
+      return frame(call, nameOf(call) === "requests-main" ? requests(SUBJECT) : settings);
     });
     serve.on("/api/v1/delegations/refresh", {
       status: 200,
@@ -365,6 +363,79 @@ Deno.test("factory: a click or a form that Slack sends again does nothing twice"
     ]);
     assertEquals(runs(serve).length, 1);
     assertEquals(inChannel(slack), []);
+  }, FACTORY);
+});
+
+Deno.test("factory: a form that Slack sends late again shows the result, not that it's sending", async () => {
+  await harness(async ({ serve, store, app }) => {
+    ledger(serve);
+    await store.putLink(linkFor());
+    await app.onAnswer(answers("approved"), ack);
+    const acks: unknown[] = [];
+    await app.onAnswer(answers("approved"), (r) => {
+      acks.push(r);
+      return Promise.resolve();
+    });
+    assertEquals(acks.length, 1);
+    assertStringIncludes(JSON.stringify(acks), "Recorded: you approved");
+    assert(!JSON.stringify(acks).includes("Sending"));
+    assertEquals(runs(serve).length, 1);
+  }, FACTORY);
+});
+
+Deno.test("factory: the form is open before serve is asked", async () => {
+  await harness(async ({ serve, slack, store, app }) => {
+    ledger(serve);
+    const opened: number[] = [];
+    serve.on(READ, (call) => {
+      opened.push(slack.of("view").length);
+      return frame(call, nameOf(call) === "requests-main" ? requests(SUBJECT) : settings);
+    });
+    await store.putLink(linkFor());
+    await app.onButton(click(), ack);
+    assertEquals(opened, [1, 1]);
+  }, FACTORY);
+});
+
+Deno.test("factory: an approval that the ledger doesn't know stops", async () => {
+  await harness(async ({ serve, slack, store, app }) => {
+    ledger(serve);
+    await store.putLink(linkFor());
+    await app.onButton(click(`security ${SUBJECT}`), ack);
+    assertStringIncludes(last(slack), "doesn't know the approval");
+    assert(!last(slack).includes("private_metadata"), "it can still be sent");
+  }, FACTORY);
+});
+
+Deno.test("factory: a version that moves on while the form is open is answered as shown, and refused", async () => {
+  await harness(async ({ serve, slack, store, app }) => {
+    ledger(serve);
+    await store.putLink(linkFor());
+    await app.onButton(click(), ack);
+    const { private_metadata } = slack.sent.at(-1)!.message as { private_metadata: string };
+    ledger(
+      serve,
+      requests(SUBJECT, "plan:acme-1@v2#1"),
+      runView("failed", `"${SUBJECT}" is not the newest`),
+    );
+    await app.onAnswer(answers("approved", "", { privateMetadata: private_metadata }), ack);
+    const { inputs } = runs(serve)[0].body.payload as { inputs: { subject: string } };
+    assertEquals(inputs.subject, SUBJECT);
+    assertStringIncludes(last(slack), "is not the newest");
+    assert(!last(slack).includes("Recorded"));
+  }, FACTORY);
+});
+
+Deno.test("factory: the app's own command runs no workflow, and doesn't offer to", async () => {
+  await harness(async ({ serve, store, app, respond, responses }) => {
+    ledger(serve);
+    await store.putLink(linkFor());
+    await app.onCommand(cmd("/slackwater", "run acme-answer item=acme-1"), ack, respond);
+    await app.onCommand(cmd("/slackwater", "help"), ack, respond);
+    assertEquals(serve.calls, []);
+    assertEquals(responses[0], responses[1]);
+    assertStringIncludes(responses[0].text, "/slackwater link");
+    assert(!responses[0].text.includes("/slackwater run"));
   }, FACTORY);
 });
 

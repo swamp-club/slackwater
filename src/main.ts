@@ -57,7 +57,12 @@ async function main() {
     },
     async openView(triggerId, view) {
       // deno-lint-ignore no-explicit-any
-      await bolt.client.views.open({ trigger_id: triggerId, view: view as any });
+      const r = await bolt.client.views.open({ trigger_id: triggerId, view: view as any });
+      return r.view!.id!;
+    },
+    async updateView(viewId, view) {
+      // deno-lint-ignore no-explicit-any
+      await bolt.client.views.update({ view_id: viewId, view: view as any });
     },
     async userInfo(userId) {
       const r = await bolt.client.users.info({ user: userId });
@@ -98,7 +103,7 @@ async function main() {
   });
 
   bolt.action<BlockAction<ButtonAction>>(
-    /^gate_(approve|reject)$/,
+    /^(gate_(approve|reject)|factory_answer)$/,
     async ({ ack, body, action }) => {
       await app.onButton({
         actionId: action.action_id,
@@ -108,6 +113,7 @@ async function main() {
         userId: body.user.id,
         channelId: body.channel?.id ?? body.user.id,
         actionTs: action.action_ts,
+        triggerId: body.trigger_id,
       }, () => ack());
     },
   );
@@ -117,6 +123,16 @@ async function main() {
 
   bolt.view("run_form", async ({ ack, body, view }) => {
     await app.onSubmission({
+      viewId: view.id,
+      teamId: body.user.team_id ?? body.team?.id ?? "",
+      userId: body.user.id,
+      privateMetadata: view.private_metadata,
+      values: view.state.values,
+    }, (response) => (ack as (r?: unknown) => Promise<void>)(response));
+  });
+
+  bolt.view("factory_form", async ({ ack, body, view }) => {
+    await app.onAnswer({
       viewId: view.id,
       teamId: body.user.team_id ?? body.team?.id ?? "",
       userId: body.user.id,

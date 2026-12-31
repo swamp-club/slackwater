@@ -5,7 +5,7 @@
  * request and reply the app relies on is typed here, and nothing else in the
  * app makes HTTP calls to serve.
  *
- * Serve has two kinds of route for an integration:
+ * Serve has three kinds of route for an integration:
  *
  * 1. **Delegation routes**, under `/api/v1/delegations/`. The app calls these
  *    with its own integration credential (`swi1.…`), which an operator printed
@@ -16,6 +16,10 @@
  *    person's access token (`swda1.…`), so serve acts as that person: it checks
  *    their grants, the ceiling they agreed to, and records them as the actor in
  *    the audit trail. The app never decides what a person may do.
+ *
+ * 3. **The request route**, `POST /api/v1/request`, for reads that the action
+ *    route doesn't have. It takes the same access token and applies the same
+ *    checks. Slackwater reads a software factory's approval records with it.
  *
  * All requests are `POST` with a JSON body and `Authorization: Bearer …`.
  * Errors come back as `{ code, message }` (plus `reason` on a refused refresh).
@@ -29,6 +33,7 @@ export { Secret };
 
 export const DELEGATIONS_PATH = "/api/v1/delegations";
 export const ACTION_PATH = "/api/v1/action";
+export const REQUEST_PATH = "/api/v1/request";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -466,6 +471,44 @@ export class ServeClient {
     return body.data as T;
   }
 
+  // --- Request route (the person's access token) ----------------------------
+
+  /**
+   * `data.get`: the newest version of one record that a behavior saved, parsed.
+   * Safe to repeat. Needs `read` on `data:<behavior>`.
+   *
+   * This route answers 200 also when it refuses, with an `error` frame. There
+   * `unauthorized` means that this person may not read it, where everywhere
+   * else it means that the token is dead. So it becomes `forbidden` here, or
+   * the caller would refresh a token that is fine. A dead token is still a 401.
+   */
+  async readData(
+    accessToken: Secret,
+    behavior: string,
+    name: string,
+    options?: CallOptions,
+  ): Promise<unknown> {
+    const frame = await this.#call(REQUEST_PATH, accessToken, {
+      type: "data.get",
+      id: crypto.randomUUID(),
+      payload: { modelIdOrName: behavior, dataName: name },
+    }, options);
+    if (frame.type === "error") {
+      const code = field(frame.error, "code");
+      if (typeof code !== "string") throw new ServeError("bad_reply", 200);
+      throw new ServeError(code === "unauthorized" ? "forbidden" : code, 200);
+    }
+    const content = field(field(frame.payload, "data"), "content");
+    if (frame.type !== "data.get" || typeof content !== "string") {
+      throw new ServeError("bad_reply", 200);
+    }
+    try {
+      return JSON.parse(content);
+    } catch {
+      throw new ServeError("bad_reply", 200);
+    }
+  }
+
   // --- Transport ------------------------------------------------------------
 
   async #call(
@@ -519,6 +562,12 @@ export class ServeClient {
 // ---------------------------------------------------------------------------
 // Reading replies
 // ---------------------------------------------------------------------------
+
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+}
 
 function str(body: Record<string, unknown>, key: string): string {
   const value = body[key];

@@ -13,6 +13,16 @@
  */
 
 import type { Command, CommandsFile } from "./commands.ts";
+import {
+  type Answer,
+  checkQuestion,
+  ledgerOf,
+  parseQuestion,
+  type Question,
+  questionValue,
+  REQUESTS,
+  SETTINGS,
+} from "./factory.ts";
 import * as msg from "./messages.ts";
 import type { Message } from "./messages.ts";
 import {
@@ -30,7 +40,10 @@ export interface SlackApi {
   postMessage(channel: string, message: Message): Promise<{ channel: string; ts: string }>;
   update(channel: string, ts: string, message: Message): Promise<void>;
   postEphemeral(channel: string, user: string, message: Message): Promise<void>;
-  openView(triggerId: string, view: msg.Block): Promise<void>;
+  /** gives the view's id, to update it with */
+  openView(triggerId: string, view: msg.Block): Promise<string>;
+  /** fails once the person has closed it */
+  updateView(viewId: string, view: msg.Block): Promise<void>;
   userInfo(userId: string): Promise<{ display: string; email?: string; isBot: boolean }>;
 }
 
@@ -54,6 +67,7 @@ export interface ButtonClick {
   userId: string;
   channelId: string;
   actionTs: string;
+  triggerId: string;
 }
 
 export interface FormSubmission {
@@ -81,6 +95,8 @@ export interface AppDeps {
   botUserId?: string;
   log: Log;
   now?: () => number;
+  /** for tests */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 // How often to look at a run: every 3 s for the first 30 s, every 15 s up to
@@ -92,9 +108,15 @@ const POLL_STEPS: [untilMs: number, everyMs: number][] = [
 ];
 const FOLLOW_FOR_MS = 24 * 60 * 60_000;
 
+// Somebody is looking at the form while an answer runs, so ask often, and not
+// for long.
+const ANSWER_EVERY_MS = 2_000;
+const ANSWER_FOR_MS = 60_000;
+
 export class Slackwater {
   readonly #d: AppDeps;
   readonly #now: () => number;
+  readonly #sleep: (ms: number) => Promise<void>;
   readonly #seen = new Seen(2_000);
   readonly #runNext = new Map<string, number>();
   readonly #linkNext = new Map<string, number>();
@@ -106,6 +128,7 @@ export class Slackwater {
   constructor(deps: AppDeps) {
     this.#d = deps;
     this.#now = deps.now ?? Date.now;
+    this.#sleep = deps.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
     this.#app = deps.commands.appCommand;
     this.#byCommand = new Map(deps.commands.commands.map((c) => [c.command, c]));
   }
@@ -333,6 +356,7 @@ export class Slackwater {
 
   async onButton(click: ButtonClick, ack: Ack): Promise<void> {
     await ack();
+    if (click.actionId === "factory_answer") return this.#onFactoryButton(click);
     if (click.actionId !== "gate_approve" && click.actionId !== "gate_reject") return;
     if (!this.#seen.first(`click:${click.userId}:${click.actionTs}`)) return;
     const person = { teamId: click.teamId, userId: click.userId };
@@ -364,6 +388,118 @@ export class Slackwater {
     if (!recorded) return;
     this.#d.log("gate_decided", { runId: gate.r, approved: approve });
     await tell(msg.decided(approve, recorded.decidedBy, recorded.stepName));
+  }
+
+  // --- A factory's approvals --------------------------------------------------
+
+  /** Shows what serve says is being asked. A click never answers by itself. */
+  async #onFactoryButton(click: ButtonClick): Promise<void> {
+    if (!this.#seen.first(`click:${click.userId}:${click.actionTs}`)) return;
+    const person = { teamId: click.teamId, userId: click.userId };
+    const tell = (m: Message) => this.#tell(person, click.channelId, m);
+    if (click.teamId !== this.#d.teamId) return tell(msg.otherWorkspace());
+    const factory = this.#d.commands.factory;
+    const question = parseQuestion(click.value);
+    if (!factory || !question?.item.startsWith(factory.items)) return tell(msg.noFactory());
+    // As for a command: only the local store, while the trigger is fresh.
+    if (!(await this.#d.store.getLink(person))) return tell(msg.notLinked(this.#app));
+
+    let viewId: string;
+    try {
+      viewId = await this.#d.slack.openView(click.triggerId, msg.answerChecking());
+    } catch {
+      this.#d.log("form_open_failed", { command: "factory" });
+      return tell({ text: "Slack wouldn't open the form. Click again." });
+    }
+    const show = (view: msg.Block) =>
+      this.#d.slack.updateView(viewId, view).catch(() => {
+        // Usually they closed it, and then there is nothing left to say.
+        this.#d.log("form_update_failed", {});
+      });
+    const ledger = ledgerOf(question.item);
+    const records = await this.#asPerson(
+      person,
+      (why) => show(msg.answerNote(msg.answerRefused(why, factory.answer))),
+      (token) =>
+        Promise.all([
+          this.#d.serve.readData(token, ledger, REQUESTS),
+          this.#d.serve.readData(token, ledger, SETTINGS),
+        ]),
+    );
+    if (!records) return;
+    const checked = checkQuestion(question, ...records);
+    if (!checked.ok) {
+      this.#d.log("answer_stopped", { stop: checked.stop });
+      return show(msg.answerNote(msg.answerStopped(checked.stop, factory.answer)));
+    }
+    await show(msg.answerForm(question, questionValue(question)));
+  }
+
+  /** Runs the workflow that answers, as the person, and says how it ended. */
+  async onAnswer(sub: FormSubmission, ack: Ack): Promise<void> {
+    const factory = this.#d.commands.factory;
+    const question = parseQuestion(sub.privateMetadata);
+    if (!factory || !question || sub.teamId !== this.#d.teamId) return ack();
+    const answer = sub.values.answer?.value?.selected_option?.value as Answer | undefined;
+    if (answer !== "approved" && answer !== "rejected") {
+      return ack({ response_action: "errors", errors: { answer: "Choose one" } });
+    }
+    await ack({ response_action: "update", view: msg.answerSending() });
+    if (!this.#seen.first(`view:${sub.viewId}`)) return;
+
+    const person = { teamId: sub.teamId, userId: sub.userId };
+    const show = async (note: Message) => {
+      try {
+        await this.#d.slack.updateView(sub.viewId, msg.answerNote(note));
+      } catch {
+        await this.#dm(person, note);
+      }
+    };
+    const started = await this.#asPerson(
+      person,
+      (why) => show(msg.answerRefused(why, factory.answer)),
+      (token) =>
+        this.#d.serve.runWorkflow(token, {
+          workflowIdOrName: factory.answer,
+          idempotencyKey: `slack.${sub.teamId}.${sub.viewId}`,
+          inputs: {
+            item: question.item,
+            subject: question.subject,
+            approval: question.approval,
+            answer,
+            reason: String(sub.values.reason?.value?.value ?? ""),
+          },
+        }),
+    );
+    if (!started) return;
+    this.#d.log("answer_started", { runId: started.runId, replayed: started.replayed });
+    await show(await this.#answerEnded(person, question, answer, started.runId, factory.answer));
+  }
+
+  async #answerEnded(
+    person: PersonKey,
+    question: Question,
+    answer: Answer,
+    runId: string,
+    workflow: string,
+  ): Promise<Message> {
+    const until = this.#now() + ANSWER_FOR_MS;
+    while (this.#now() < until) {
+      await this.#sleep(ANSWER_EVERY_MS);
+      // A look that failed says nothing about the answer, so look again.
+      const run = await this.#asPerson(
+        person,
+        () => Promise.resolve(),
+        (token) => this.#d.serve.getRun(token, runId),
+      );
+      if (!run || !msg.isFinished(run.status)) continue;
+      this.#d.log("answer_finished", { runId, status: run.status });
+      return run.status === "succeeded" || run.status === "completed"
+        ? msg.answerRecorded(question, answer)
+        : msg.answerFailed(question, run, workflow);
+    }
+    this.#d.log("answer_unknown", { runId });
+    return msg.answerUnknown(question, runId);
   }
 
   // --- Linking ----------------------------------------------------------------

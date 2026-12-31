@@ -5,6 +5,7 @@
  */
 
 import type { Command, Field } from "./commands.ts";
+import type { Answer, Question, Stop } from "./factory.ts";
 import type { PendingApproval, RunView } from "./serve/client.ts";
 import type { Secret } from "./serve/secret.ts";
 
@@ -250,7 +251,7 @@ export function explain(code: string): string {
     case "gate_not_open":
       return "That gate is no longer waiting for a decision.";
     case "not_found":
-      return "swamp couldn't find that workflow or run.";
+      return "swamp couldn't find that workflow, run or record.";
     case "invalid_request":
       return "swamp didn't accept the request. Check the workflow name and inputs.";
     case "idempotency_conflict":
@@ -391,6 +392,121 @@ export function readForm(
   }
   return Object.keys(errors).length > 0 ? { errors } : { inputs };
 }
+
+// --- A factory's approvals ----------------------------------------------------
+
+/**
+ * Text from outside, shown as it is. One block for each line, since Slack joins
+ * the lines of a `plain_text`. Without `emoji: false` it would turn part of a
+ * version such as `plan:x:1` into a picture.
+ */
+const plain = (text: string): Block => ({
+  type: "section",
+  text: { type: "plain_text", text: text.slice(0, 3_000) || "(nothing)", emoji: false },
+});
+
+const answerView = (blocks: Block[], more: Block = {}): Block => ({
+  type: "modal",
+  callback_id: "factory_form",
+  title: { type: "plain_text", text: "Answer an approval" },
+  close: { type: "plain_text", text: "Close" },
+  blocks,
+  ...more,
+});
+
+export const answerChecking = (): Block => answerView([plain("Checking with swamp…")]);
+export const answerSending = (): Block =>
+  answerView([plain("Sending your answer. Keep this open, or look in our direct messages…")]);
+export const answerNote = (note: Message): Block => answerView(note.blocks ?? [section(note.text)]);
+
+/** The question as the ledger has it. `value` comes back with the answer. */
+export function answerForm(q: Question, value: string): Block {
+  const option = (text: string, value: Answer) => ({
+    text: { type: "plain_text", text },
+    value,
+  });
+  return answerView([
+    plain(`Item: ${q.item}`),
+    plain(`Version: ${q.subject}`),
+    plain(`Approval: ${q.approval}`),
+    {
+      type: "input",
+      block_id: "answer",
+      label: { type: "plain_text", text: "Your answer for exactly this version" },
+      element: {
+        type: "radio_buttons",
+        action_id: "value",
+        options: [option("Approve", "approved"), option("Reject", "rejected")],
+      },
+    },
+    {
+      type: "input",
+      block_id: "reason",
+      optional: true,
+      label: { type: "plain_text", text: "Reason" },
+      element: {
+        type: "plain_text_input",
+        action_id: "value",
+        multiline: true,
+        max_length: 2_000,
+      },
+    },
+  ], { submit: { type: "plain_text", text: "Send" }, private_metadata: value });
+}
+
+/** Lines of text from outside, as a message of their own. */
+const lines = (all: string[]): Message => ({
+  text: esc(all.join(" ")),
+  blocks: all.map(plain),
+});
+
+const direct = (workflow: string) =>
+  `You can always sign in to swamp yourself and run the workflow ${workflow}.`;
+
+const STOPS: Record<Stop, string> = {
+  not_asked: "swamp isn't asking for this approval.",
+  other_version: "This message is about a version that swamp isn't asking about any more. " +
+    "Use the newest message.",
+  no_such_approval: "swamp doesn't know the approval that this message names.",
+  unreadable: "swamp's records of this approval aren't what this app expects.",
+};
+
+export const answerStopped = (stop: Stop, workflow: string): Message =>
+  lines([STOPS[stop], direct(workflow)]);
+
+/** Serve refused, or couldn't be asked: its reason, already worded for Slack. */
+export const answerRefused = (why: Message, workflow: string): Message => ({
+  text: why.text,
+  blocks: [section(why.text), plain(direct(workflow))],
+});
+
+export const answerRecorded = (q: Question, answer: Answer): Message =>
+  lines([`Recorded: you ${answer} ${q.subject} (${q.approval}).`]);
+
+/**
+ * The run failed. The answer may be saved all the same, when a later step was
+ * the one that failed, so this doesn't say that nothing was recorded.
+ */
+export function answerFailed(q: Question, run: RunView, workflow: string): Message {
+  const reason = run.jobs.flatMap((j) => j.steps)
+    .find((s) => s.status === "failed" && s.error)?.error;
+  return lines([
+    `swamp didn't finish your answer about ${q.subject} (${q.approval}).`,
+    reason ? `Its reason: ${reason.slice(0, 2_000)}` : `The run ended as ${run.status}.`,
+    "The message in the channel shows whether the approval changed.",
+    direct(workflow),
+  ]);
+}
+
+export const answerUnknown = (q: Question, runId: string): Message =>
+  lines([
+    `swamp hasn't said yet how your answer about ${q.subject} (${q.approval}) ended.`,
+    `It may still be recorded. The run is ${runId}.`,
+  ]);
+
+export const noFactory = (): Message => ({
+  text: "This Swamp isn't set up to answer that. Tell whoever runs it.",
+});
 
 /** Parse `name=value` words from `<app command> run`. Values that look like numbers stay strings. */
 export function parseInputs(words: string[]): Record<string, string> | string {

@@ -22,6 +22,9 @@
  *         min: 1
  *         max: 6
  * ```
+ *
+ * To answer a software factory's approvals, add a `factory` section. See
+ * `demo/factory/commands.yaml`.
  */
 
 import { parse } from "@std/yaml";
@@ -59,6 +62,14 @@ export interface Command {
   fields: Field[];
 }
 
+/** How to answer the approvals of a software factory. */
+export interface Factory {
+  /** the workflow that answers, run as the person who clicked */
+  answer: string;
+  /** what the names of this factory's items start with, such as `acme-` */
+  items: string;
+}
+
 export interface CommandsFile {
   /** the app's own command, `/slackwater` unless the file says otherwise */
   appCommand: string;
@@ -68,6 +79,8 @@ export interface CommandsFile {
   botName: string;
   ceiling: Ceiling;
   commands: Command[];
+  /** without it, a factory's buttons do nothing but say so */
+  factory?: Factory;
 }
 
 /**
@@ -116,8 +129,14 @@ export function parseCommands(text: string, where = "commands file"): CommandsFi
       }
       if (actions.length === 0) problems.push(`${at}: actions is empty`);
       const resource = isRecord(row) ? row.resource : undefined;
-      if (typeof resource !== "string" || !resource.startsWith("workflow:")) {
-        problems.push(`${at}: resource must look like workflow:<name> or workflow:@scope/*`);
+      const isData = typeof resource === "string" && /^data:./.test(resource);
+      if (typeof resource !== "string" || !isData && !resource.startsWith("workflow:")) {
+        problems.push(
+          `${at}: resource must look like workflow:<name>, workflow:@scope/* or data:<name>-*`,
+        );
+      }
+      if (isData && actions.some((a) => a !== "read")) {
+        problems.push(`${at}: the app only reads data, so actions must be [read]`);
       }
       return { actions, resource: String(resource) };
     }),
@@ -175,10 +194,24 @@ export function parseCommands(text: string, where = "commands file"): CommandsFi
     } as Command;
   });
 
+  const factory = parseFactory(doc.factory, problems);
+
   if (problems.length > 0) {
     throw new SetupError(`${where} has problems:\n  - ${problems.join("\n  - ")}`);
   }
-  return { appCommand, appName, botName, ceiling, commands };
+  return { appCommand, appName, botName, ceiling, commands, ...(factory ? { factory } : {}) };
+}
+
+function parseFactory(row: unknown, problems: string[]): Factory | undefined {
+  if (row === undefined || row === null) return undefined;
+  const { answer, items } = isRecord(row) ? row : {};
+  if (typeof answer !== "string" || !answer) {
+    problems.push("factory: answer must name the workflow that answers");
+  }
+  if (typeof items !== "string" || !items) {
+    problems.push("factory: items must be what the names of its items start with, such as acme-");
+  }
+  return { answer: String(answer), items: String(items) };
 }
 
 function parseField(row: unknown, at: string, problems: string[]): Field {

@@ -345,3 +345,50 @@ Deno.test("errors never carry the request's secrets", async () => {
     );
   });
 });
+
+Deno.test("readData asks the request route as the person, and parses what was saved", async () => {
+  await withServe(async (serve, client) => {
+    serve.on("/api/v1/request", {
+      status: 200,
+      body: { type: "data.get", id: "1", payload: { data: { content: '{"kinds":{}}' } } },
+    });
+    assertEquals(
+      await client.readData(new Secret(ACCESS_TOKEN), "acme-1-approval", "requests-main"),
+      { kinds: {} },
+    );
+    const [call] = serve.calls;
+    assertEquals(call.authorization, `Bearer ${ACCESS_TOKEN}`);
+    assertEquals([call.body.type, call.body.payload], ["data.get", {
+      modelIdOrName: "acme-1-approval",
+      dataName: "requests-main",
+    }]);
+  });
+});
+
+Deno.test("readData tells a refused read from a dead token, though serve uses one code for both", async () => {
+  await withServe(async (serve, client) => {
+    const read = () =>
+      assertRejects(
+        () => client.readData(new Secret(ACCESS_TOKEN), "acme-1-approval", "requests-main"),
+        ServeError,
+      );
+    const error = (error: unknown) => ({ status: 200, body: { type: "error", id: "1", error } });
+    serve.on("/api/v1/request", error({ code: "unauthorized", message: "Access denied" }));
+    assertEquals((await read()).code, "forbidden");
+    serve.on("/api/v1/request", failure(401, "unauthorized"));
+    assertEquals((await read()).code, "unauthorized");
+    serve.on("/api/v1/request", error({ code: "consent_required" }));
+    assertEquals((await read()).code, "consent_required");
+    for (
+      const body of [
+        { type: "error" },
+        { type: "data.get", payload: {} },
+        { type: "data.get", payload: { data: { content: "not json" } } },
+        { type: "other", payload: { data: { content: "{}" } } },
+      ]
+    ) {
+      serve.on("/api/v1/request", { status: 200, body });
+      assertEquals((await read()).code, "bad_reply");
+    }
+  });
+});

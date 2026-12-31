@@ -1,0 +1,26 @@
+# Slackwater for a software factory: it answers approvals and does nothing else.
+#
+# Copy this file to ./commands.yaml, put your factory's names where it says
+# acme, then run `deno task manifest` to build the Slack app manifest from it.
+
+# Names of its own, so it can sit beside another Slackwater in one workspace.
+appCommand: /factory
+appName: Swamp Factory
+botName: swamp-factory
+
+# What a person agrees to when they link. Reading `data:acme-*` sounds wide: it
+# covers every item, and serve narrows it to what that person may read.
+ceiling:
+  - actions: [run, read]
+    resource: "workflow:acme-answer"
+  - actions: [read]
+    resource: "data:acme-*"
+
+factory:
+  # The workflow that answers, from the README of @swamp/factory/approval.
+  answer: acme-answer
+  # What the names of this factory's items start with. A button about any other
+  # item is refused before anything is read.
+  items: acme-
+
+commands: []

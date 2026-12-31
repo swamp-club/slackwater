@@ -229,6 +229,16 @@ Deno.test("factory: a read that serve refuses is said, and the token isn't refre
   }, FACTORY);
 });
 
+Deno.test("factory: an item without a ledger is said in words, not as serve's code", async () => {
+  await harness(async ({ serve, slack, store, app }) => {
+    serve.on(READ, refusedFrame("data_get_failed"));
+    await store.putLink(linkFor());
+    await app.onButton(click(), ack);
+    assertStringIncludes(last(slack), "couldn't read its records");
+    assert(!last(slack).includes("data_get_failed"));
+  }, FACTORY);
+});
+
 Deno.test("factory: a dead token is refreshed once, and the form still comes", async () => {
   await harness(async ({ serve, slack, store, app }) => {
     serve.on(READ, (call) => {

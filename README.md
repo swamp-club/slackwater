@@ -19,6 +19,8 @@ build the same thing in another language.
 - When the run reaches an approval gate, the message shows the gate's question with **Approve** and
   **Reject**. A click decides as the person who clicked. If serve refuses them, they're told why,
   only they can see it, and nothing is recorded.
+- When a software factory asks for an approval, its button opens a private form to answer it. See
+  [Answer a software factory's approvals](#answer-a-software-factorys-approvals).
 - `/slackwater run <workflow> name=value …` runs any workflow without a form. `/slackwater status`
   shows who you're linked as, and `/slackwater unlink` ends the link.
 
@@ -40,8 +42,9 @@ Slack ──Socket Mode──▶ Slackwater ──HTTPS──▶ swamp serve ─
    and then serve hands over an access token (good for one hour) and a refresh token (good for the
    life of the link, 30 days).
 2. **Acting.** Each run, status check and decision is a `POST /api/v1/action` carrying that person's
-   access token. Serve applies their own grants, cut down to the ceiling. The app never decides who
-   may do what.
+   access token. Reading a factory's approval ledger is a `POST /api/v1/request` with the same
+   token. Serve applies their own grants, cut down to the ceiling. The app never decides who may do
+   what.
 3. **Staying linked.** The app refreshes the access token before it expires. If serve refuses a
    refresh with `not_admitted`, `suspended` or `links_unavailable`, the link is paused: the app
    keeps the tokens and tells the person why. Any other refusal means the link is over, and the
@@ -212,6 +215,59 @@ view of runs at `/dashboard`). Then give yourself the grant shown in [Serve](#1-
 
 The workflow sets `autoResume: true`, so serve carries on by itself once the gate is approved.
 
+## Answer a software factory's approvals
+
+A [software factory](https://github.com/swamp-club/swamp-extensions/blob/main/factory/README.md) can
+wait for people to approve a plan. It asks in Slack by itself, and Slackwater takes the answers:
+
+1. The factory posts the question, with a button.
+2. A click opens a form that only that person sees. It shows the item, the exact version and the
+   approval, as the factory's approval ledger has them.
+3. They approve or reject, and can give a reason. Slackwater runs the workflow that answers **as
+   that person**, and says "Recorded" only when that run succeeded. Otherwise it shows them swamp's
+   reason.
+
+Slackwater posts nothing about it in the channel. The factory keeps its own message there up to
+date. A click never answers by itself, and a factory's button never decides a workflow's gate.
+
+The button only says where to look, because anybody who can post in the channel can post one like
+it. If the ledger is asking about another version, the form says so and stops. It doesn't offer the
+newer one, which that person hasn't seen.
+
+### Set it up
+
+Use a separate Slackwater for this, with its own Slack app, `.env` and integration. Then the most
+that its links can do is answer approvals.
+
+1. **The factory's side.** Follow two READMEs of the factory kit, which have the settings and the
+   workflows to copy:
+   [Slack, to ask for an approval](https://github.com/swamp-club/swamp-extensions/blob/main/factory/slots/output-http/README.md#slack-to-ask-for-an-approval)
+   posts the question, and
+   [Through an app people linked](https://github.com/swamp-club/swamp-extensions/blob/main/factory/ledgers/approval/README.md#through-an-app-people-linked)
+   lets approvals come through an app. In its `apps`, use the id you register below.
+2. **The integration.** Its ceiling is the workflow that answers, and reading the factory's data:
+   ```sh
+   swamp access integration register slackwater-factory --name "Swamp Factory" \
+     --ceiling run,read=workflow:acme-answer --ceiling 'read=data:acme-*' \
+     --require-email-match
+   ```
+3. **Each person's grants.** The second one lets them read the approval ledgers, and none of the
+   factory's other data:
+   ```sh
+   swamp access grant create --subject user:<their id> --allow run,read --on workflow:acme-answer
+   swamp access grant create --subject user:<their id> --allow read \
+     --on 'data:acme-*' --when 'name.endsWith("-approval")'
+   ```
+4. **Slackwater.** Copy `demo/factory/commands.yaml` to `commands.yaml`, put your factory's names
+   in, and build the manifest as in [The Slack app](#2-the-slack-app).
+5. **The same bot posts and answers.** Slack sends a click to the app that posted the message. So
+   the factory must post with this app's bot token, `xoxb-…`. Keep it in the vault that the kit's
+   settings read it from, and invite the bot to the channel.
+
+People link with `/factory link`, once. Whoever controls this app can answer for everybody who
+linked it, so let the approval ask for more people than the app may count for: with `need: 2` and
+`apps: { slackwater-factory: 1 }`, one of them has to sign in to swamp directly.
+
 ## Working on Slackwater
 
 - `deno task ci` runs formatting, lint, type checks and tests, as CI does. The tests use a mock
@@ -233,12 +289,14 @@ The workflow sets `autoResume: true`, so serve carries on by itself once the gat
 | `src/serve/secret.ts` | `Secret`, which keeps tokens out of logs, messages and errors  |
 | `src/app.ts`          | What the app does for each command, form and click             |
 | `src/messages.ts`     | Everything the app says in Slack, and the forms                |
+| `src/factory.ts`      | Checking a factory's question against its approval ledger      |
 | `src/tokens.ts`       | Refreshing access tokens                                       |
 | `src/store.ts`        | The `Store` interface and the encrypted file store             |
 | `src/commands.ts`     | Reading `commands.yaml`                                        |
 | `src/main.ts`         | Connecting to Slack with Bolt                                  |
 | `scripts/manifest.ts` | Building the Slack manifest from `commands.yaml`               |
 | `demo/`               | The scale-the-web-tier commands, manifest and swamp repository |
+| `demo/factory/`       | The commands file and manifest for a software factory          |
 
 See [SECURITY.md](SECURITY.md) to report a security problem.
 

@@ -101,21 +101,23 @@ Deno.test("the demo commands file is valid, and its form reads back into inputs"
   assert("inputs" in read, JSON.stringify(read));
 });
 
-Deno.test("demo/manifest.json is up to date with demo/commands.yaml", async () => {
-  const { buildManifest } = await import("../scripts/manifest.ts");
-  const file = parseCommands(
-    await Deno.readTextFile(new URL("../demo/commands.yaml", import.meta.url)),
-  );
-  const committed = JSON.parse(
-    await Deno.readTextFile(new URL("../demo/manifest.json", import.meta.url)),
-  );
-  assertEquals(
-    committed,
-    buildManifest(file),
-    "run: deno task manifest demo/commands.yaml > demo/manifest.json",
-  );
-  assert(!JSON.stringify(committed.display_information).toLowerCase().includes("slack"));
-});
+for (const demo of ["demo", "demo/factory"]) {
+  Deno.test(`${demo}/manifest.json is up to date with ${demo}/commands.yaml`, async () => {
+    const { buildManifest } = await import("../scripts/manifest.ts");
+    const file = parseCommands(
+      await Deno.readTextFile(new URL(`../${demo}/commands.yaml`, import.meta.url)),
+    );
+    const committed = JSON.parse(
+      await Deno.readTextFile(new URL(`../${demo}/manifest.json`, import.meta.url)),
+    );
+    assertEquals(
+      committed,
+      buildManifest(file),
+      `run: deno task manifest ${demo}/commands.yaml > ${demo}/manifest.json`,
+    );
+    assert(!JSON.stringify(committed.display_information).toLowerCase().includes("slack"));
+  });
+}
 
 Deno.test("the app's own command is /slackwater unless the file names another", () => {
   const base = `ceiling:\n  - actions: [run]\n    resource: "workflow:x"\ncommands: []\n`;

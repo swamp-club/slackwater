@@ -252,6 +252,8 @@ export function explain(code: string): string {
       return "That gate is no longer waiting for a decision.";
     case "not_found":
       return "swamp couldn't find that workflow, run or record.";
+    case "data_get_failed":
+      return "swamp couldn't read its records of that. It may not have any.";
     case "invalid_request":
       return "swamp didn't accept the request. Check the workflow name and inputs.";
     case "idempotency_conflict":
